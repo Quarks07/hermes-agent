@@ -22,7 +22,7 @@ from agent.conversation_compression import (
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
 )
 from agent.compaction.conversation_compression_feasibility import ensure_compression_feasibility_checked
-from agent.compaction.prepared_compaction import defer_for_running_prepared
+from agent.compaction.modes.prepared import defer_for_running_prepared
 from agent.turn_context import (
     _review_fork_first_request_pending, compose_multimodal_context_part, timed_out_request_fits_window,
 )
@@ -694,7 +694,7 @@ def _proactive_tool_result_prune(
     tool iteration); the material stays in context for the checkpointed threshold compaction.
     """
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.compaction.conversation_compression_checkpoint import (
+        from agent.compaction.persistence.checkpoint import (
             _prune_would_have_run, _record_checkpoint_gate_suppression,
         )
 
@@ -730,7 +730,7 @@ def _proactive_tool_result_prune(
     # _DB_PERSISTED_MARKER, and on a stale in-place flag the helper could seed unpersisted rows.
     if not pruned_n or pruned_msgs is messages:
         return messages
-    from agent.compaction.compaction_events import publish_prune
+    from agent.compaction.ui.events import publish_prune
 
     publish_prune(agent, messages, pruned_msgs, pruned_n)
     if effective_task_id is not None:

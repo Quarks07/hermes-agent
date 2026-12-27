@@ -100,7 +100,7 @@ from agent.compaction.summary_input import (
     TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
 )
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
-from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.ui.compressor_telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
     align_boundary_forward as _cut_align_boundary_forward,

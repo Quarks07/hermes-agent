@@ -27,18 +27,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from agent.compaction import compression_lock_attestation
+from agent.compaction.persistence import lock_attestation as compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
-from agent.compaction.conversation_compression_codex import _compress_context_via_codex_app_server
-from agent.compaction.native_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.compaction.modes.codex import _compress_context_via_codex_app_server
+from agent.compaction.modes.native import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
-from agent.compaction.conversation_compression_deadline import (
+from agent.compaction.persistence.deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
 from agent.compaction.attempt import (
@@ -50,8 +50,8 @@ from agent.compaction.conversation_compression_feasibility import (
 from agent.compaction.conversation_compression_anchors import (
     conversation_history_after_compression, _is_real_user_message, _STEER_FALLBACK_OPEN, _STEER_FALLBACK_CLOSE, _steer_markers, _message_contains_busy_steer, _extract_steer_text_from_message, _compressed_has_busy_steer, _replace_message_content, _PRUNED_SKILL_RELOAD_NOTICE_HEADER, _pruned_skill_reload_notice, _merge_anchor_into_user_message, CompressedUserTurnOutcome, _insert_real_user_anchor, _ensure_compressed_has_user_turn, _messages_match_scoped_identity, _stamp_scoped_twins,
 )
-from agent.compaction.conversation_compression_fence import CompressionCommitFence
-from agent.compaction.conversation_compression_lease import (
+from agent.compaction.persistence.fence import CompressionCommitFence
+from agent.compaction.persistence.lease import (
     _CompressionActivityHeartbeat,
     _CompressionLease,
     _CompressionLockLeaseRefresher,
@@ -64,11 +64,11 @@ from agent.compaction.conversation_compression_scaffolding import (
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
     strip_stale_todo_snapshot_from_merge_prefix,
 )
-from agent.compaction.conversation_compression_telemetry import (
+from agent.compaction.ui.conversation_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
-from agent.compaction.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
+from agent.compaction.ui.manual_feedback import CompressionOutcome, compression_aborted_warning
 from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
@@ -78,8 +78,8 @@ from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.compaction.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
-from agent.compaction.conversation_compression_watermark import held_history_predates_commit, held_watermark
-from agent.compaction.conversation_compression_store import (
+from agent.compaction.persistence.watermark import held_history_predates_commit, held_watermark
+from agent.compaction.persistence.store import (
     UNREAD_ROWS_BLOCK, _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows,
     _read_conversation, _rollback_durable_cooldown,
 )
@@ -209,7 +209,7 @@ def _refresh_agent_tool_definitions(agent, undo: Optional[dict] = None) -> bool:
 
 
 # Host-side timeout orchestration and context-engine helpers live in sibling modules; re-exported here.
-from agent.compaction.conversation_compression_timeout import (
+from agent.compaction.persistence.timeout import (
     STALL_INTERRUPTED_FAILURE_CLASS, _COMMIT_OVERRUN_WAIT_SLICE_SECONDS,
     _CANCELLED_WORKER_TEARDOWN_GRACE_SECONDS, _COMPRESS_EXECUTOR_MAX_WORKERS, _join_cancelled_worker,
     _get_compress_timeout_executor, compression_attempt_stalled, _stall_source_fingerprint,
@@ -225,7 +225,7 @@ from agent.compaction.conversation_compression_context_engine import (
     _notify_context_engine_compression_complete, _queue_context_engine_compression_notification,
     finalize_context_engine_compression_notification,
 )
-from agent.compaction.conversation_compression_recovery import (
+from agent.compaction.persistence.recovery import (
     _adopt_if_parent_rotated, _adopt_live_compression_child, _hand_off_session_segment, _rebind_session_context,
     _reopen_orphaned_parent, _session_was_rotated_by_compression, recover_rotated_compression_session,
 )
@@ -265,7 +265,7 @@ def _release_compression_admission(_future=None) -> None:
             _compress_admitted_count -= 1
 
 
-from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
+from agent.compaction.persistence.checkpoint import _checkpoint_blocked, _checkpoint_incapable
 from agent.compaction.conversation_compression_feasibility import lazy_compression_feasibility_check
 
 
@@ -607,7 +607,7 @@ def _run_summary_dispatch(
     # flow. Any active hook (even no-op) selects the streamed path: the timeout is
     # inactivity-based and a byte-trickling provider hits the stream total ceiling.
     from agent.auxiliary_client import aux_interrupt_protection, aux_progress_hook
-    from agent.compaction.conversation_compression_deadline import compression_deadline_scope
+    from agent.compaction.persistence.deadline import compression_deadline_scope
     _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger
     # ceiling; share the host deadline (live: prompt reading pushes it back) so orphans stop with it.
@@ -1113,7 +1113,7 @@ def _commit_compaction(
             # copy and is recalled twice. Only rows still active: a live list keeps the ids after an
             # earlier compaction archived them.
             from agent.agent_init_session import agent_interface
-            from agent.compaction.conversation_compression_archive import ABSORBED_ROW_IDS, _positive_id
+            from agent.compaction.persistence.archive import ABSORBED_ROW_IDS, _positive_id
             store = agent_interface(agent)
             role_of = store.messages.message_role if store is not None else agent._session_db.get_message_role
             tail_count += len({
@@ -1127,7 +1127,7 @@ def _commit_compaction(
                 # would build, and count their originals as carried duplicates like compress()'s tail.
                 persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
                 tail_count += len(verbatim_tail)
-            from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
+            from agent.compaction.persistence.archive import commit_compaction, coverage_for_commit
             covered_ids, unresolved_held = (lease.covered_ids, []) if lease.covered_ids else coverage_for_commit(
                 agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
             commit_compaction(
